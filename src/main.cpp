@@ -23,6 +23,20 @@
 #define CLICK_THS  0x3A
 #define TIME_LIMIT 0x3B
 
+// Game colors — red and green are reserved for right/left hand cues
+const CRGB COLOR_RIGHT = CRGB(255, 0, 0);    // red   = hit with right hand
+const CRGB COLOR_LEFT  = CRGB(0, 255, 0);    // green = hit with left hand
+
+const CRGB palette[] = {
+  CRGB(0,   0,   255),  // blue
+  CRGB(255, 165, 0),    // orange
+  CRGB(0,   255, 255),  // cyan
+  CRGB(255, 0,   255),  // magenta
+  CRGB(255, 255, 0),    // yellow
+  CRGB(128, 0,   255),  // purple
+};
+const uint8_t PALETTE_SIZE = sizeof(palette) / sizeof(palette[0]);
+
 CRGB leds[NUM_LEDS];
 LIS3DH imu(I2C_MODE, 0x19);
 bool imuOK = false;
