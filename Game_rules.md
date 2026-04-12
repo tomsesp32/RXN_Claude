@@ -17,7 +17,7 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 | Blue, Orange, Cyan, Magenta, Yellow, Purple | Distractor colors | Do NOT hit the puck |
 
 ## Gameplay
-1. When the pucks are powered up, they light the LED matrix in a slow breathing mode (about 3 Hz) with dim red.
+1. When the pucks are powered up, they light the LED matrix in a slow breathing mode (about 0.3 Hz) with dim red.
 2. Using the iPad, user selects the `difficulty_level` and presses **start**.
 3. The iPad sends a start signal to the hub puck.
 4. The hub puck sends a start signal to the spokes.

@@ -20,15 +20,20 @@
 ## Game Description
 Multiplayer reaction time game with 4+ pucks.
 - Each puck: ESP32 + 8x8 WS2812B grid + LIS3DH tap detection
-- Pucks communicate via ESP-NOW, one puck is master
+- Pucks communicate via ESP-NOW, one puck is hub, the rest are spokes
 - Colors cycle randomly from a palette during play
 - Solid Red = hit with right hand ASAP, Green = left hand
 - Master records tap timestamps vs color-change timestamps = reaction time
-- iPad displays stats via BLE or WiFi (TBD)
+- iPad displays stats via WiFi AP.
 - Battery powered (18650/LiPo) in final version, USB-C for now
+- Detailed rules are in Game_rules.md
 
 ## Current Status
-LED grid working. LIS3DH tap detection working via hardware interrupt (GPIO 27). Current draw confirmed <150mA at brightness 40 with red LEDs.
+Full game loop working on hub and spoke:
+- Idle breathing (dim red, 0.3 Hz) → color cycling → red test → starburst on tap → repeat
+- ESP-NOW communication confirmed — spoke sends reaction time to hub
+- Hub tracks and prints running average reaction time to serial
+- Current draw confirmed <150mA at brightness 40 with red LEDs (testing at brightness 20)
 
 ## Hardware Notes (hard-won)
 - LIS3DH I2C address: `0x19` (SA0 tied high on SparkFun breakout, not 0x18)
@@ -40,10 +45,10 @@ LED grid working. LIS3DH tap detection working via hardware interrupt (GPIO 27).
 
 ## Next Steps
 - Tune tap sensitivity if needed (CLICK_THS: lower = more sensitive, current 0x0A)
-- ESP-NOW communication between pucks
-- Master/slave role assignment
-- Game logic: color cues, reaction time measurement
-- iPad stats display via BLE or WiFi
+- Add green (left hand) test cues in addition to red
+- Randomize test intervals (Gaussian distribution around test_time)
+- iPad stats display via WiFi AP
+- Add more spokes (Adafruit HUZZAH32 boards)
 
 
 
