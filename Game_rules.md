@@ -18,11 +18,11 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 
 ## Gameplay
 1. When the pucks are powered up, they light the LED matrix in a slow breathing mode (about 0.3 Hz) with dim red.
-2. Using the iPad, user selects the `difficulty_level` and presses **start**.
+2. Using the iPad, user selects the `difficulty_level` and presses **start**.  `difficulty_level` = 0 - easy; 1 - medium; 2 hard;
 3. The iPad sends a start signal to the hub puck.
 4. The hub puck sends a start signal to the spokes.
 5. The hub and spokes will operate asynchronously.  But since they start together they will blink at about the same time.  But as the game progresses the differences in timing will increase.
-6. Each puck will randomly pick a color from the color palette. The color will fade in from zero to full at `fade_time`.  Then it will hold the color for `hold_time`.  Then it will fade back to zero in `fade_time`. 
+6. Each puck will display an animation sort of like a wave ring expanding from a center point.  The color selection will be randomly selected.
 7. The color selection is random between the pucks.  They may, by chance, pick the same color but it is not synchronized.
 8. At random intervals, a puck will begin a **test**.  It will display and hold **red** or **green**.  There is no fade in during the test.
 9. The average interval between tests will be `test_time`, with a standard deviation of `dev_test_time`.  The distribution should be roughly Gaussian, but this isn't important.
@@ -34,12 +34,14 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 15. The hub reports the `avg_rxn_time` and the iPad displays it.
 
 ## Constants
-`difficulty_level`. 1. ;later versions will have this as user input that changes the times.
-`fade_time`. 0.25 seconds.  ; fixed in early versions, computed from difficulty_level later
-`hold_time`. 0.50 seconds   ; fixed in early versions
-`test_time`. 5.0 seconds    ; fixed in early version
-`dev_test_time`. 3.0 seconds  ;standard deviation to randomize the interval between tests
+
 `starburst_time`. 1.0 seconds
+`change_diff` = [1.0, 0.75, 0.5]
+
+## Difficulty Level
+`difficulty_level` will the index of the `change_diff` vector.
+`test_time` = 4.0 * `change_diff`[`difficulty_level`].  seconds
+`dev_test_time` = 1.0 * `change_diff`[`difficulty_level`].  seconds
 
 ## Master/Slave Assignment
 - The hub and spokes have the same hardware, but they will be hard coded differently.
@@ -51,4 +53,4 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 - iPad receives the updated average reaction time from the hub and displays it in a window (milliseconds).  The old value is discarded.
 
 ## Development status
-- The first version will ignore the input of `difficulty_level`.  In later versions of the game the timings will be adjusted depending on the difficulty selected.
+

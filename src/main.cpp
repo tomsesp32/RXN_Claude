@@ -37,10 +37,18 @@
 // ── WiFi / ESP-NOW ───────────────────────────────────────────────────────────
 #define ESPNOW_CHANNEL 1
 #define AP_SSID        "RXN-Hub"
-#define AP_PASS        "rxn12345"
 
-uint8_t HUB_MAC[]   = {0xE8, 0x6B, 0xEA, 0xFC, 0xC3, 0xE0};
-uint8_t SPOKE_MAC[] = {0xE8, 0x6B, 0xEA, 0xFC, 0xC1, 0x98};
+uint8_t HUB_MAC[]    = {0xE8, 0x6B, 0xEA, 0xFC, 0xC3, 0xE0};
+uint8_t SPOKE1_MAC[] = {0xE8, 0x6B, 0xEA, 0xFC, 0xC1, 0x98};
+uint8_t SPOKE2_MAC[] = {0xF0, 0x24, 0xF9, 0x54, 0x21, 0x3C};
+uint8_t SPOKE3_MAC[] = {0xF0, 0x24, 0xF9, 0x54, 0x0C, 0x24};
+
+uint8_t *ALL_SPOKES[] = {SPOKE1_MAC, SPOKE2_MAC, SPOKE3_MAC};
+const uint8_t NUM_SPOKES = 3;
+
+#ifndef PUCK_ID
+#define PUCK_ID 1
+#endif
 
 enum MsgType : uint8_t {
   MSG_RXN_TIME  = 0,  // spoke → hub: reaction time report
@@ -58,12 +66,15 @@ volatile bool       rxnReceived = false;
 RxnMessage          rxnIncoming;
 
 // ── Game timing ──────────────────────────────────────────────────────────────
-#define FADE_TIME         250    // ms to fade in/out palette color
-#define HOLD_TIME         500    // ms to hold palette color
+#define WAVE_CYCLE_MS    4000    // ms for one color's ring wave to travel center→edge
+#define WAVE_WIDTH        2.0f   // ring-widths thick the wave appears
 #define STARBURST_TIME   1000    // ms for starburst animation
 #define BREATH_PERIOD    3000    // ms per breath cycle (0.3 Hz)
-#define TEST_TIME_MS     5000    // mean interval between tests (ms)
-#define DEV_TEST_TIME_MS 3000    // std deviation of test interval (ms)
+
+// Difficulty scaling: index 0=Easy, 1=Medium, 2=Hard
+// test_time = 4.0 * change_diff[level] seconds
+// dev_test_time = 1.0 * change_diff[level] seconds
+const float CHANGE_DIFF[] = {1.0f, 0.75f, 0.5f};
 
 // ── Shared game state (volatile: accessed from multiple cores/ISRs) ──────────
 volatile bool    gameRunning  = false;
@@ -71,6 +82,9 @@ volatile uint8_t difficulty   = 1;      // 0=Easy 1=Medium 2=Hard (unused in v1)
 volatile float   avgRxnTime   = 0;
 volatile uint32_t rxnCount    = 0;
 uint32_t         totalRxnTime = 0;
+
+uint32_t getTestTimeMs()    { return (uint32_t)(4000.0f * CHANGE_DIFF[difficulty]); }
+uint32_t getDevTestTimeMs() { return (uint32_t)(1000.0f * CHANGE_DIFF[difficulty]); }
 
 // ── Colors ───────────────────────────────────────────────────────────────────
 const CRGB COLOR_RIGHT = CRGB(255, 0, 0);
@@ -115,6 +129,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .stat-label { font-size: 20px; color: #aaa; margin-top: 30px; }
     .stat-value { font-size: 72px; font-weight: bold; color: #ff0; }
     .tap-count  { font-size: 22px; color: #aaa; margin-top: 10px; }
+    .bar-box    { border: 2px solid #555; border-radius: 6px; height: 22px;
+                  width: 80%; margin: 20px auto 0; overflow: hidden; background: #222; }
+    .bar-fill   { height: 100%; width: 0%; background: #3a3;
+                  transition: width 0.05s linear; }
   </style>
 </head>
 <body>
@@ -131,17 +149,29 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <div class="stat-value" id="avgTime">—</div>
   <div class="stat-label">ms</div>
   <div class="tap-count">Taps: <span id="tapCount">0</span></div>
+  <div class="bar-box"><div class="bar-fill" id="barFill"></div></div>
   <script>
     function setDiff(v) { fetch('/difficulty?level=' + v); }
     function startGame() { fetch('/start'); }
     function stopGame()  { fetch('/stop');  }
+    var isRunning = false;
     setInterval(() => {
       fetch('/stats').then(r => r.json()).then(d => {
         document.getElementById('avgTime').innerText =
           d.count > 0 ? Math.round(d.avg_rxn_ms) : '\u2014';
         document.getElementById('tapCount').innerText = d.count;
+        isRunning = d.running;
       }).catch(() => {});
     }, 1000);
+    var BAR_MS = 5000;
+    setInterval(() => {
+      var bar = document.getElementById('barFill');
+      if (isRunning) {
+        bar.style.width = ((Date.now() % BAR_MS) / BAR_MS * 100).toFixed(1) + '%';
+      } else {
+        bar.style.width = '0%';
+      }
+    }, 50);
   </script>
 </body>
 </html>
@@ -160,8 +190,9 @@ void handleStart() {
   gameRunning  = true;
   server.send(200, "text/plain", "OK");
   Serial.println("Game START from iPad — stats reset");
-  RxnMessage msg = {MSG_START, 0, 0};
-  esp_now_send(SPOKE_MAC, (uint8_t *)&msg, sizeof(msg));
+  RxnMessage msg = {MSG_START, (uint8_t)difficulty, 0};
+  for (uint8_t i = 0; i < NUM_SPOKES; i++)
+    esp_now_send(ALL_SPOKES[i], (uint8_t *)&msg, sizeof(msg));
 }
 
 void handleStop() {
@@ -170,7 +201,8 @@ void handleStop() {
   server.send(200, "text/plain", "OK");
   Serial.println("Game STOP from iPad");
   RxnMessage msg = {MSG_STOP, 0, 0};
-  esp_now_send(SPOKE_MAC, (uint8_t *)&msg, sizeof(msg));
+  for (uint8_t i = 0; i < NUM_SPOKES; i++)
+    esp_now_send(ALL_SPOKES[i], (uint8_t *)&msg, sizeof(msg));
 }
 
 void handleDifficulty() {
@@ -224,8 +256,9 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
 #else
   // Spoke receives start/stop from hub
   if (msg.type == MSG_START) {
+    difficulty  = msg.puck_id;   // hub encodes difficulty in puck_id field
     gameRunning = true;
-    Serial.println("START received from hub");
+    Serial.printf("START received — difficulty %u\n", (uint8_t)difficulty);
   } else if (msg.type == MSG_STOP) {
     gameRunning = false;
     gameState   = IDLE;
@@ -240,14 +273,18 @@ uint8_t xyToLED(uint8_t col, uint8_t row) {
                         : row * GRID_W + (GRID_W - 1 - col);
 }
 
-void fadeTo(CRGB target, uint32_t duration) {
-  CRGB start = leds[0];
-  uint32_t steps = duration / 10;
-  for (uint32_t i = 0; i <= steps; i++) {
-    fill_solid(leds, NUM_LEDS, blend(start, target, (uint8_t)((i * 255) / steps)));
-    FastLED.show();
-    delay(10);
-  }
+// Ring 0 = center 2x2, Ring 3 = outer border
+uint8_t ringOf(uint8_t col, uint8_t row) {
+  int8_t dc = max((int8_t)(3 - (int8_t)col), max((int8_t)((int8_t)col - 4), (int8_t)0));
+  int8_t dr = max((int8_t)(3 - (int8_t)row), max((int8_t)((int8_t)row - 4), (int8_t)0));
+  return (uint8_t)max(dc, dr);
+}
+
+uint8_t waveBrightness(float wave, float r) {
+  float diff = wave - r;
+  if (diff >= 0.0f && diff < WAVE_WIDTH)
+    return (uint8_t)(255.0f * (1.0f - diff / WAVE_WIDTH));
+  return 0;
 }
 
 void starburst() {
@@ -275,10 +312,12 @@ void starburst() {
 // Returns a value roughly centered on TEST_TIME_MS with std dev DEV_TEST_TIME_MS
 // Clamped to [1000, TEST_TIME_MS * 3] ms
 uint32_t randomTestInterval() {
+  uint32_t testMs = getTestTimeMs();
+  uint32_t devMs  = getDevTestTimeMs();
   float u = ((float)random(1000) + random(1000) + random(1000)) / 1000.0f - 1.5f;
-  int32_t interval = (int32_t)(TEST_TIME_MS + u * DEV_TEST_TIME_MS * 2);
-  if (interval < 1000) interval = 1000;
-  if (interval > TEST_TIME_MS * 3) interval = TEST_TIME_MS * 3;
+  int32_t interval = (int32_t)(testMs + u * devMs * 2);
+  if (interval < 1000)              interval = 1000;
+  if (interval > (int32_t)(testMs * 3)) interval = testMs * 3;
   return (uint32_t)interval;
 }
 
@@ -295,7 +334,7 @@ void recordReaction(uint8_t puck_id, uint32_t rxn_ms) {
 void initWiFiAndESPNow() {
 #ifdef IS_HUB
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(AP_SSID, AP_PASS, ESPNOW_CHANNEL);
+  WiFi.softAP(AP_SSID, nullptr, ESPNOW_CHANNEL);
   Serial.printf("AP started — SSID: %s  IP: %s\n",
     AP_SSID, WiFi.softAPIP().toString().c_str());
   if (MDNS.begin("rxn"))
@@ -306,6 +345,14 @@ void initWiFiAndESPNow() {
 #endif
 
   Serial.printf("MAC: %s\n", WiFi.macAddress().c_str());
+
+  // Seed both RNGs from the device-specific MAC bytes so each puck runs a unique sequence
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  uint32_t seed = ((uint32_t)mac[3] << 16) | ((uint32_t)mac[4] << 8) | mac[5];
+  randomSeed(seed);
+  random16_set_seed((uint16_t)seed);
+  Serial.printf("RNG seed: 0x%06X\n", seed);
 
   if (esp_now_init() != ESP_OK) {
     Serial.println("ESP-NOW init FAILED");
@@ -318,14 +365,21 @@ void initWiFiAndESPNow() {
   peer.channel = ESPNOW_CHANNEL;
   peer.encrypt = false;
 #ifdef IS_HUB
-  memcpy(peer.peer_addr, SPOKE_MAC, 6);
+  for (uint8_t i = 0; i < NUM_SPOKES; i++) {
+    memcpy(peer.peer_addr, ALL_SPOKES[i], 6);
+    if (esp_now_add_peer(&peer) != ESP_OK)
+      Serial.printf("Add peer %u FAILED\n", i + 1);
+    else
+      Serial.printf("Peer %u added\n", i + 1);
+  }
+  Serial.println("ESP-NOW ready");
 #else
   memcpy(peer.peer_addr, HUB_MAC, 6);
-#endif
   if (esp_now_add_peer(&peer) != ESP_OK)
     Serial.println("Add peer FAILED");
   else
     Serial.println("ESP-NOW ready");
+#endif
 }
 
 // ── Setup ────────────────────────────────────────────────────────────────────
@@ -374,14 +428,50 @@ void runIdle() {
   FastLED.show();
 }
 
-void runCycling() {
-  fadeTo(palette[random8(PALETTE_SIZE)], FADE_TIME);
-  delay(HOLD_TIME);
-  fadeTo(CRGB::Black, FADE_TIME);
+// Non-blocking ring animation. Call resetCycling=true once when entering CYCLING state.
+// Each call renders one frame; the game loop can interrupt at any time for a test.
+void runCycling(bool reset = false) {
+  static uint32_t cycleStart = 0;
+  static uint8_t  colorIdx   = 0;
+
+  if (reset) {
+    cycleStart = millis();
+    colorIdx   = random8(PALETTE_SIZE);
+    return;
+  }
+
+  uint32_t elapsed = millis() - cycleStart;
+  if (elapsed >= WAVE_CYCLE_MS) {
+    cycleStart = millis();
+    colorIdx   = (colorIdx + 1) % PALETTE_SIZE;
+    elapsed    = 0;
+  }
+
+  float t     = elapsed / (float)WAVE_CYCLE_MS;
+  float wave1 = t * (3.0f + WAVE_WIDTH);
+  float wave2 = wave1 - 3.0f;
+  CRGB  cur   = palette[colorIdx];
+  CRGB  next  = palette[(colorIdx + 1) % PALETTE_SIZE];
+
+  for (uint8_t col = 0; col < GRID_W; col++) {
+    for (uint8_t row = 0; row < GRID_H; row++) {
+      float   r  = (float)ringOf(col, row);
+      uint8_t b1 = waveBrightness(wave1, r);
+      uint8_t b2 = waveBrightness(wave2, r);
+      leds[xyToLED(col, row)] = CRGB(
+        (uint8_t)(((uint16_t)cur.r * b1 + (uint16_t)next.r * b2) / 255),
+        (uint8_t)(((uint16_t)cur.g * b1 + (uint16_t)next.g * b2) / 255),
+        (uint8_t)(((uint16_t)cur.b * b1 + (uint16_t)next.b * b2) / 255)
+      );
+    }
+  }
+  FastLED.show();
+  delay(16);
 }
 
 void loop() {
-  static uint32_t stateStart = millis();
+  static uint32_t stateStart        = millis();
+  static uint32_t nextTestInterval  = 0;
 
 #ifdef IS_HUB
   if (rxnReceived) {
@@ -400,12 +490,12 @@ void loop() {
   if (gameState == IDLE) {
     fill_solid(leds, NUM_LEDS, CRGB::Black);
     FastLED.show();
-    gameState  = CYCLING;
-    stateStart = millis();
+    gameState        = CYCLING;
+    stateStart       = millis();
+    nextTestInterval = randomTestInterval();
+    runCycling(true);  // reset color index and cycle timer
 
   } else if (gameState == CYCLING) {
-    static uint32_t nextTestInterval = TEST_TIME_MS;
-    runCycling();
     if (millis() - stateStart >= nextTestInterval) {
       bool isRed = random(2);  // 50/50 red or green
       CRGB testColor = isRed ? COLOR_RIGHT : COLOR_LEFT;
@@ -417,6 +507,8 @@ void loop() {
       Serial.printf("Next test interval: %ums\n", nextTestInterval);
       gameState  = WAITING_FOR_TAP;
       stateStart = millis();
+    } else {
+      runCycling();
     }
 
   } else if (gameState == WAITING_FOR_TAP) {
@@ -429,7 +521,7 @@ void loop() {
 #ifdef IS_HUB
       recordReaction(0, rxn_ms);
 #else
-      RxnMessage msg = {MSG_RXN_TIME, 1, rxn_ms};
+      RxnMessage msg = {MSG_RXN_TIME, PUCK_ID, rxn_ms};
       esp_now_send(HUB_MAC, (uint8_t *)&msg, sizeof(msg));
       Serial.printf("Sent reaction: %ums\n", rxn_ms);
 #endif

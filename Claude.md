@@ -23,7 +23,7 @@ Multiplayer reaction time game with 4+ pucks.
 - Pucks communicate via ESP-NOW, one puck is hub, the rest are spokes
 - Colors cycle randomly from a palette during play
 - Solid Red = hit with right hand ASAP, Green = left hand
-- Master records tap timestamps vs color-change timestamps = reaction time
+- Hub records tap timestamps vs color-change timestamps = reaction time
 - iPad displays stats via WiFi AP.
 - Battery powered (18650/LiPo) in final version, USB-C for now
 - Detailed rules are in Game_rules.md
