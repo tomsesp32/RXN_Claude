@@ -7,7 +7,7 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 - 4+ pucks, each with an ESP32, 8x8 WS2812B LED grid, and LIS3DH accelerometer.
 - One puck is the **hub** the others are **spokes**
 - The pucks have bidirectional communication with ESP-NOW.
-- One iPad (or similar) for control and displaying stats (via WiFi AP)
+- One iPhone for control and displaying stats (via WiFi AP)
 
 ## Color Cues
 | Color | Meaning | Response |
@@ -18,7 +18,7 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 
 ## Gameplay
 1. When the pucks are powered up, they light the LED matrix in a slow breathing mode (about 0.3 Hz) with dim red.
-2. Using the iPad, user selects the `difficulty_level` and presses **start**.  `difficulty_level` = 0 - easy; 1 - medium; 2 hard;
+2. Using the iPhone, user selects the `difficulty_level`, enters a game time (in minutes), and presses **start**.  `difficulty_level` = 0 - easy; 1 - medium; 2 hard;
 3. The iPad sends a start signal to the hub puck.
 4. The hub puck sends a start signal to the spokes.
 5. The hub and spokes will operate asynchronously.  But since they start together they will blink at about the same time.  But as the game progresses the differences in timing will increase.
@@ -32,11 +32,13 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 13. The puck displays a starburst pattern for `starburst_time`.
 14. The hub puck records the reaction_time and computes and updates the `avg_rxn_time`.
 15. The hub reports the `avg_rxn_time` and the iPad displays it.
+16. The game ends when the user presses **stop** or the game times out.  The display holds the `avg_rxn_time` until the next game starts.
+17. If **pause** is pressed on the screen the game stops in place (holding the `avg_rxn_time`) and resumes where it left off when **start** is pressed.
 
 ## Constants
 
 `starburst_time`. 1.0 seconds
-`change_diff` = [1.0, 0.75, 0.5]
+`change_diff` = [0.8, 0.6, 0.4]
 
 ## Difficulty Level
 `difficulty_level` will the index of the `change_diff` vector.
@@ -47,10 +49,11 @@ RXN is a single player reaction time game played with physical pucks. Each puck 
 - The hub and spokes have the same hardware, but they will be hard coded differently.
 - The user has no need to know which puck is the hub.
 
-## iPad UI
+## iPhone UI
 - Radio button for "Hard", "Medium", "Easy" ('difficulty_level') and will send 2, 1, 0 to the hub.
-- "Start/Stop" button using the standard visual cues (triangle/square). It will send these signals to the hub.
-- iPad receives the updated average reaction time from the hub and displays it in a window (milliseconds).  The old value is discarded.
+- "Start/Stop/Pause" buttons using the standard visual cues (triangle/square/two vertical lines). It will send these signals to the hub.
+- A display box for time (min:sec).  Up and down arrows to the left of the box to set the time.  We only need a single digit for minutes.  The arrows only increment/degrement the minutes.
+- iPhone receives the updated average reaction time from the hub and displays it in a window (milliseconds).  The old value is discarded.
 
 ## Development status
 

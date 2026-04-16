@@ -54,6 +54,7 @@ enum MsgType : uint8_t {
   MSG_RXN_TIME  = 0,  // spoke → hub: reaction time report
   MSG_START     = 1,  // hub → spoke: start game
   MSG_STOP      = 2,  // hub → spoke: stop game
+  MSG_PAUSE     = 3,  // hub → spoke: pause game
 };
 
 typedef struct {
@@ -74,14 +75,22 @@ RxnMessage          rxnIncoming;
 // Difficulty scaling: index 0=Easy, 1=Medium, 2=Hard
 // test_time = 4.0 * change_diff[level] seconds
 // dev_test_time = 1.0 * change_diff[level] seconds
-const float CHANGE_DIFF[] = {1.0f, 0.75f, 0.5f};
+const float CHANGE_DIFF[] = {0.8f, 0.6f, 0.4f};
 
 // ── Shared game state (volatile: accessed from multiple cores/ISRs) ──────────
 volatile bool    gameRunning  = false;
-volatile uint8_t difficulty   = 1;      // 0=Easy 1=Medium 2=Hard (unused in v1)
+volatile bool    gamePaused   = false;
+volatile uint8_t difficulty   = 1;      // 0=Easy 1=Medium 2=Hard
 volatile float   avgRxnTime   = 0;
 volatile uint32_t rxnCount    = 0;
 uint32_t         totalRxnTime = 0;
+
+// ── Hub-only countdown state ─────────────────────────────────────────────────
+#ifdef IS_HUB
+volatile uint32_t gameDurationMs = 180000;  // default 3 min; set via /timer
+volatile uint32_t gameElapsedMs  = 0;       // accumulated play time (pauses excluded)
+volatile uint32_t gameResumeMs   = 0;       // millis() when game last started/resumed
+#endif
 
 uint32_t getTestTimeMs()    { return (uint32_t)(4000.0f * CHANGE_DIFF[difficulty]); }
 uint32_t getDevTestTimeMs() { return (uint32_t)(1000.0f * CHANGE_DIFF[difficulty]); }
@@ -114,64 +123,98 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
   <title>RXN</title>
   <style>
-    body { font-family: sans-serif; text-align: center; padding: 30px;
-           background: #111; color: #eee; }
-    h1   { color: #f44; font-size: 48px; margin-bottom: 10px; }
-    .diff { margin: 20px 0; }
-    .diff label { font-size: 22px; margin: 0 14px; }
-    .btn { padding: 20px 50px; font-size: 26px; border: none;
-           border-radius: 12px; cursor: pointer; margin: 10px; }
-    #startBtn { background: #3a3; color: #fff; }
-    #stopBtn  { background: #a33; color: #fff; }
-    .stat-label { font-size: 20px; color: #aaa; margin-top: 30px; }
-    .stat-value { font-size: 72px; font-weight: bold; color: #ff0; }
-    .tap-count  { font-size: 22px; color: #aaa; margin-top: 10px; }
-    .bar-box    { border: 2px solid #555; border-radius: 6px; height: 22px;
-                  width: 80%; margin: 20px auto 0; overflow: hidden; background: #222; }
-    .bar-fill   { height: 100%; width: 0%; background: #3a3;
-                  transition: width 0.05s linear; }
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:-apple-system,sans-serif;background:#111;color:#eee;
+         text-align:center;padding:28px 20px 20px}
+    h1{color:#f44;font-size:56px;font-weight:800;margin-bottom:18px}
+    .diff{display:flex;justify-content:center;margin-bottom:18px}
+    .diff-btn{flex:1;max-width:100px;padding:12px 0;font-size:16px;
+              background:#333;color:#aaa;border:1px solid #555;cursor:pointer}
+    .diff-btn:first-child{border-radius:8px 0 0 8px}
+    .diff-btn:last-child{border-radius:0 8px 8px 0}
+    .diff-btn.active{background:#a33;color:#fff;border-color:#a33}
+    .controls{display:flex;justify-content:center;gap:10px;margin-bottom:22px}
+    .btn{flex:1;max-width:90px;height:58px;font-size:26px;
+         border:none;border-radius:12px;cursor:pointer}
+    #startBtn{background:#3a3;color:#fff}
+    #stopBtn{background:#a33;color:#fff}
+    #pauseBtn{background:#a70;color:#fff}
+    .timer-row{display:flex;align-items:center;justify-content:center;
+               gap:14px;margin-bottom:22px}
+    .arr-col{display:flex;flex-direction:column;gap:6px}
+    .arr-btn{width:44px;height:44px;font-size:20px;
+             background:#333;color:#eee;border:none;border-radius:8px;cursor:pointer}
+    #timerDisplay{font-size:58px;font-weight:700;color:#eee;
+                  font-variant-numeric:tabular-nums;min-width:130px;letter-spacing:1px}
+    .stat-label{font-size:16px;color:#888;margin-bottom:4px}
+    .stat-value{font-size:80px;font-weight:800;color:#ff0;line-height:1}
+    .stat-unit{font-size:16px;color:#888;margin-bottom:14px}
+    .tap-count{font-size:18px;color:#888}
+    @media(min-width:768px){
+      h1{font-size:72px}
+      #timerDisplay{font-size:72px}
+      .stat-value{font-size:96px}
+      .btn{max-width:120px;height:64px}
+    }
   </style>
 </head>
 <body>
   <h1>RXN</h1>
   <div class="diff">
-    <label><input type="radio" name="diff" value="0" onchange="setDiff(0)"> Easy</label>
-    <label><input type="radio" name="diff" value="1" checked onchange="setDiff(1)"> Medium</label>
-    <label><input type="radio" name="diff" value="2" onchange="setDiff(2)"> Hard</label>
+    <button class="diff-btn" onclick="setDiff(0,this)">Easy</button>
+    <button class="diff-btn active" onclick="setDiff(1,this)">Medium</button>
+    <button class="diff-btn" onclick="setDiff(2,this)">Hard</button>
   </div>
-  <br>
-  <button class="btn" id="startBtn" onclick="startGame()">&#9654; Start</button>
-  <button class="btn" id="stopBtn"  onclick="stopGame()">&#9632; Stop</button>
+  <div class="controls">
+    <button class="btn" id="startBtn" onclick="startGame()">&#9654;</button>
+    <button class="btn" id="stopBtn" onclick="stopGame()">&#9632;</button>
+    <button class="btn" id="pauseBtn" onclick="pauseGame()">&#9646;&#9646;</button>
+  </div>
+  <div class="timer-row">
+    <div class="arr-col">
+      <button class="arr-btn" onclick="adjMins(1)">&#9650;</button>
+      <button class="arr-btn" onclick="adjMins(-1)">&#9660;</button>
+    </div>
+    <div id="timerDisplay">3:00</div>
+  </div>
   <div class="stat-label">Avg Reaction Time</div>
-  <div class="stat-value" id="avgTime">—</div>
-  <div class="stat-label">ms</div>
+  <div class="stat-value" id="avgTime">&#8212;</div>
+  <div class="stat-unit">ms</div>
   <div class="tap-count">Taps: <span id="tapCount">0</span></div>
-  <div class="bar-box"><div class="bar-fill" id="barFill"></div></div>
   <script>
-    function setDiff(v) { fetch('/difficulty?level=' + v); }
-    function startGame() { fetch('/start'); }
-    function stopGame()  { fetch('/stop');  }
-    var isRunning = false;
-    setInterval(() => {
-      fetch('/stats').then(r => r.json()).then(d => {
-        document.getElementById('avgTime').innerText =
-          d.count > 0 ? Math.round(d.avg_rxn_ms) : '\u2014';
-        document.getElementById('tapCount').innerText = d.count;
-        isRunning = d.running;
-      }).catch(() => {});
-    }, 1000);
-    var BAR_MS = 5000;
-    setInterval(() => {
-      var bar = document.getElementById('barFill');
-      if (isRunning) {
-        bar.style.width = ((Date.now() % BAR_MS) / BAR_MS * 100).toFixed(1) + '%';
-      } else {
-        bar.style.width = '0%';
-      }
-    }, 50);
+    var gameMins=3,isRunning=false,isPaused=false;
+    function setDiff(v,b){
+      document.querySelectorAll('.diff-btn').forEach(function(x){x.classList.remove('active')});
+      b.classList.add('active');
+      fetch('/difficulty?level='+v);
+    }
+    function startGame(){fetch('/start')}
+    function stopGame(){fetch('/stop')}
+    function pauseGame(){fetch('/pause')}
+    function adjMins(d){
+      if(isRunning||isPaused)return;
+      gameMins=Math.max(1,Math.min(9,gameMins+d));
+      fetch('/timer?minutes='+gameMins);
+      document.getElementById('timerDisplay').innerText=gameMins+':00';
+    }
+    function fmtTime(ms){
+      if(ms<=0)return'0:00';
+      var s=Math.ceil(ms/1000),m=Math.floor(s/60),sc=s%60;
+      return m+':'+(sc<10?'0':'')+sc;
+    }
+    setInterval(function(){
+      fetch('/stats').then(function(r){return r.json()}).then(function(d){
+        document.getElementById('avgTime').innerText=
+          d.count>0?Math.round(d.avg_rxn_ms):'\u2014';
+        document.getElementById('tapCount').innerText=d.count;
+        isRunning=d.running;isPaused=d.paused;
+        document.getElementById('timerDisplay').innerText=
+          (isRunning||isPaused)?fmtTime(d.remaining_ms):gameMins+':00';
+      }).catch(function(){});
+    },500);
   </script>
 </body>
 </html>
@@ -184,25 +227,54 @@ void handleRoot() {
 }
 
 void handleStart() {
-  totalRxnTime = 0;
-  rxnCount     = 0;
-  avgRxnTime   = 0;
-  gameRunning  = true;
-  server.send(200, "text/plain", "OK");
-  Serial.println("Game START from iPad — stats reset");
+  if (gamePaused) {
+    // Resume from pause — preserve stats and elapsed time
+    gamePaused   = false;
+    gameRunning  = true;
+    gameResumeMs = millis();
+    server.send(200, "text/plain", "OK");
+    Serial.println("Game RESUMED");
+  } else {
+    // Fresh start — reset stats
+    totalRxnTime  = 0;
+    rxnCount      = 0;
+    avgRxnTime    = 0;
+    gameElapsedMs = 0;
+    gameResumeMs  = millis();
+    gameRunning   = true;
+    server.send(200, "text/plain", "OK");
+    Serial.println("Game START — stats reset");
+  }
   RxnMessage msg = {MSG_START, (uint8_t)difficulty, 0};
   for (uint8_t i = 0; i < NUM_SPOKES; i++)
     esp_now_send(ALL_SPOKES[i], (uint8_t *)&msg, sizeof(msg));
 }
 
 void handleStop() {
-  gameRunning = false;
-  gameState   = IDLE;
+  gameRunning   = false;
+  gamePaused    = false;
+  gameElapsedMs = 0;
+  gameState     = IDLE;
   server.send(200, "text/plain", "OK");
-  Serial.println("Game STOP from iPad");
+  Serial.println("Game STOP");
   RxnMessage msg = {MSG_STOP, 0, 0};
   for (uint8_t i = 0; i < NUM_SPOKES; i++)
     esp_now_send(ALL_SPOKES[i], (uint8_t *)&msg, sizeof(msg));
+}
+
+void handlePause() {
+  if (gameRunning) {
+    gameElapsedMs += millis() - gameResumeMs;
+    gameRunning    = false;
+    gamePaused     = true;
+    server.send(200, "text/plain", "OK");
+    Serial.println("Game PAUSED");
+    RxnMessage msg = {MSG_PAUSE, 0, 0};
+    for (uint8_t i = 0; i < NUM_SPOKES; i++)
+      esp_now_send(ALL_SPOKES[i], (uint8_t *)&msg, sizeof(msg));
+  } else {
+    server.send(200, "text/plain", "OK");
+  }
 }
 
 void handleDifficulty() {
@@ -212,12 +284,29 @@ void handleDifficulty() {
   Serial.printf("Difficulty set to %u\n", (uint8_t)difficulty);
 }
 
+void handleTimer() {
+  if (server.hasArg("minutes")) {
+    uint32_t mins = server.arg("minutes").toInt();
+    if (mins < 1) mins = 1;
+    if (mins > 9) mins = 9;
+    gameDurationMs = mins * 60000UL;
+  }
+  server.send(200, "text/plain", "OK");
+  Serial.printf("Game duration set to %u min\n", (uint32_t)(gameDurationMs / 60000));
+}
+
 void handleStats() {
-  char buf[80];
+  uint32_t elapsed = gameElapsedMs;
+  if (gameRunning) elapsed += millis() - gameResumeMs;
+  uint32_t remaining = (elapsed >= gameDurationMs) ? 0 : (gameDurationMs - elapsed);
+  char buf[160];
   snprintf(buf, sizeof(buf),
-    "{\"avg_rxn_ms\":%.1f,\"count\":%u,\"running\":%s}",
+    "{\"avg_rxn_ms\":%.1f,\"count\":%u,\"running\":%s,\"paused\":%s,"
+    "\"remaining_ms\":%u,\"duration_ms\":%u}",
     (float)avgRxnTime, (uint32_t)rxnCount,
-    gameRunning ? "true" : "false");
+    gameRunning ? "true" : "false",
+    gamePaused  ? "true" : "false",
+    remaining, (uint32_t)gameDurationMs);
   server.send(200, "application/json", buf);
 }
 
@@ -225,6 +314,8 @@ void webServerTask(void *parameter) {
   server.on("/",           handleRoot);
   server.on("/start",      handleStart);
   server.on("/stop",       handleStop);
+  server.on("/pause",      handlePause);
+  server.on("/timer",      handleTimer);
   server.on("/difficulty", handleDifficulty);
   server.on("/stats",      handleStats);
   server.begin();
@@ -254,15 +345,21 @@ void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
     rxnReceived = true;
   }
 #else
-  // Spoke receives start/stop from hub
+  // Spoke receives start/stop/pause from hub
   if (msg.type == MSG_START) {
     difficulty  = msg.puck_id;   // hub encodes difficulty in puck_id field
+    gamePaused  = false;
     gameRunning = true;
     Serial.printf("START received — difficulty %u\n", (uint8_t)difficulty);
   } else if (msg.type == MSG_STOP) {
     gameRunning = false;
+    gamePaused  = false;
     gameState   = IDLE;
     Serial.println("STOP received from hub");
+  } else if (msg.type == MSG_PAUSE) {
+    gameRunning = false;
+    gamePaused  = true;
+    Serial.println("PAUSE received from hub");
   }
 #endif
 }
@@ -478,9 +575,21 @@ void loop() {
     rxnReceived = false;
     recordReaction(rxnIncoming.puck_id, rxnIncoming.reaction_time_ms);
   }
+  // Auto-stop when countdown expires
+  if (gameRunning && (gameElapsedMs + (millis() - gameResumeMs)) >= gameDurationMs) {
+    gameRunning   = false;
+    gamePaused    = false;
+    gameElapsedMs = 0;
+    gameState     = IDLE;
+    Serial.println("Game ended — time expired");
+    RxnMessage msg = {MSG_STOP, 0, 0};
+    for (uint8_t i = 0; i < NUM_SPOKES; i++)
+      esp_now_send(ALL_SPOKES[i], (uint8_t *)&msg, sizeof(msg));
+  }
 #endif
 
   if (!gameRunning) {
+    if (gamePaused) return;   // hold current LED state while paused
     runIdle();
     gameState  = IDLE;
     stateStart = millis();
